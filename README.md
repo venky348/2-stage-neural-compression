@@ -163,6 +163,12 @@ The prompt expects more than a single-image demo. This repo now includes a batch
 python bootstrap_reference_text.py
 ```
 
+Create an editable transcript template, starting with validation only:
+
+```bash
+python create_transcript_template.py --split VA
+```
+
 2. Evaluate the whole simulated dataset:
 
 ```bash
@@ -196,6 +202,7 @@ Important caveat:
 
 - If you use `reference_text_bootstrap.json` generated from Tesseract on the clean images, the metrics are approximate.
 - For a judge-facing claim that Stage 1 clears the 95% threshold, replace the bootstrap file with manually corrected transcripts and rerun the evaluation.
+- The easiest workflow is to edit `reports/manual_reference_template.json`, then pass it to the evaluator with `--reference-file`.
 
 ## Noise profile support
 
