@@ -5,11 +5,19 @@ from pathlib import Path
 from typing import Literal
 
 import cv2
+import numpy as np
 import torch
 
 from ocr_service.cnn_model import CharacterClassifierCNN, DocumentDenoiserCNN
 from ocr_service.dataset import DEFAULT_CHARSET
-from ocr_service.preprocess import binarize_document, decode_image, normalize, postprocess_denoised_image, prepare_denoiser_input
+from ocr_service.preprocess import (
+    binarize_document,
+    decode_image,
+    normalize,
+    normalize_document_background,
+    postprocess_denoised_image,
+    prepare_denoiser_input,
+)
 from ocr_service.segmentation import estimate_spaces, segment_document
 
 try:
@@ -105,6 +113,17 @@ def tesseract_ocr(image: np.ndarray) -> str:
     return pytesseract.image_to_string(image, config=config).strip()
 
 
+def build_tesseract_image(original: np.ndarray, denoised: np.ndarray) -> np.ndarray:
+    baseline = cv2.medianBlur(original, 3)
+    normalized_original = normalize_document_background(baseline)
+    normalized_denoised = normalize_document_background(denoised)
+
+    # Combine stable stroke detail from the original with smoother background removal
+    # from the denoised reconstruction.
+    blended = cv2.addWeighted(normalized_original, 0.7, normalized_denoised, 0.3, 0.0)
+    return np.clip(blended, 0, 255).astype(np.uint8)
+
+
 def run_ocr(
     image_bytes: bytes,
     denoiser: DocumentDenoiserCNN | None,
@@ -117,7 +136,7 @@ def run_ocr(
     binary = binarize_document(denoised)
     segmented_lines = segment_document(binary)
     cnn_text, line_count, char_count = classify_characters(binary, classifier, device)
-    tesseract_ready = cv2.medianBlur(original, 3)
+    tesseract_ready = build_tesseract_image(original, denoised)
     tesseract_text = tesseract_ocr(tesseract_ready)
     line_count = line_count or len(segmented_lines)
 

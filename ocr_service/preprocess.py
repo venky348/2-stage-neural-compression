@@ -57,6 +57,12 @@ def binarize_document(image: np.ndarray) -> np.ndarray:
     return cv2.morphologyEx(binary, cv2.MORPH_OPEN, kernel)
 
 
+def normalize_document_background(image: np.ndarray, blur_sigma: float = 21.0) -> np.ndarray:
+    background = cv2.GaussianBlur(image, (0, 0), blur_sigma)
+    normalized = cv2.divide(image, background, scale=255)
+    return np.clip(normalized, 0, 255).astype(np.uint8)
+
+
 def find_line_boxes(binary: np.ndarray) -> list[tuple[int, int, int, int]]:
     horizontal = (binary > 0).sum(axis=1)
     threshold = max(10, int(horizontal.max() * 0.08))
