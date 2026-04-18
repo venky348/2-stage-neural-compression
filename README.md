@@ -153,6 +153,50 @@ python demo_pipeline.py "data/Hackathon Case 2 Data/SimulatedNoisyOffice/simulat
 
 This sends the image to the OCR service, compresses the returned text, decompresses it, and prints whether the round trip was lossless.
 
+## Full dataset evaluation
+
+The prompt expects more than a single-image demo. This repo now includes a batch evaluator for the full dataset workflow:
+
+1. Bootstrap approximate reference transcripts from the clean images:
+
+```bash
+python bootstrap_reference_text.py
+```
+
+2. Evaluate the whole simulated dataset:
+
+```bash
+python evaluate_pipeline.py --decoder hybrid
+```
+
+3. Evaluate just the validation split:
+
+```bash
+python evaluate_pipeline.py --decoder hybrid --split VA
+```
+
+Generated outputs go to `reports/`:
+
+- `evaluation_report.md`
+- `simulated_evaluation.json`
+- `simulated_evaluation.csv`
+- `reference_text_bootstrap.json`
+
+What the evaluator reports:
+
+- Stage 1 OCR mean CER
+- Stage 1 mean character accuracy
+- Stage 2 compression ratio
+- Stage 2 lossless recovery rate
+- OCR latency
+- compression latency
+- summary by split and by noise profile
+
+Important caveat:
+
+- If you use `reference_text_bootstrap.json` generated from Tesseract on the clean images, the metrics are approximate.
+- For a judge-facing claim that Stage 1 clears the 95% threshold, replace the bootstrap file with manually corrected transcripts and rerun the evaluation.
+
 ## Noise profile support
 
 The OCR stack supports both required/optional noise types in the training pipeline:
