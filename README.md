@@ -289,14 +289,6 @@ The denoiser is also trained directly on the provided noisy/clean `SimulatedNois
    - encoding efficiency
    - end-to-end latency
 
-## Hackathon Notes
-
-Useful points for a 3-minute pitch:
-- why a two-stage design mirrors real document pipelines
-- why CNN cleanup improves OCR on noisy scans
-- why adaptive Huffman fits changing text distributions
-- evidence of lossless decompression and measurable compression quality
-
 ## Known Tradeoffs
 
 - the current CNN-only OCR path is fully neural at inference time, but still trails the earlier hybrid fallback path on page-level accuracy
