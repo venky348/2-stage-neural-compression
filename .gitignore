@@ -1,0 +1,11 @@
+__pycache__/
+*.pyc
+*.pkl
+*.pt
+*.pth
+.env
+.venv/
+venv/
+models/
+data/
+logs/
