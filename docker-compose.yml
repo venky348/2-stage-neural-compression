@@ -1,0 +1,21 @@
+version: "3.9"
+
+services:
+  ocr_service:
+    build:
+      context: .
+      dockerfile: ocr_service/Dockerfile
+    container_name: ocr_service
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./models:/app/models
+      - ./data:/app/data
+
+  compression_service:
+    build:
+      context: .
+      dockerfile: compression_service/Dockerfile
+    container_name: compression_service
+    ports:
+      - "8001:8001"
