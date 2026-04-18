@@ -12,7 +12,7 @@ import pytesseract
 
 from compression_service.huffman import compress_text, decompress_bits
 from compression_service.utils import pack_bits, unpack_bits
-from ocr_service.utils import get_device, load_classifier, load_denoiser, run_ocr
+from ocr_service.utils import get_device, load_classifier, load_crnn, load_denoiser, run_ocr
 from shared.metrics import character_accuracy, character_error_rate, normalize_ocr_text
 
 
@@ -107,6 +107,7 @@ def evaluate_simulated_dataset(
     device = get_device()
     denoiser = load_denoiser(device)
     classifier = load_classifier(device)
+    crnn = load_crnn(device)
     reference_map, reference_mode = load_references(reference_file)
 
     records: list[dict] = []
@@ -128,7 +129,7 @@ def evaluate_simulated_dataset(
             reference_status = reference_entry["status"]
 
         start = time.perf_counter()
-        ocr_result = run_ocr(noisy_path.read_bytes(), denoiser, classifier, device, decoder=decoder)
+        ocr_result = run_ocr(noisy_path.read_bytes(), denoiser, classifier, crnn, device, decoder=decoder)
         ocr_latency_ms = (time.perf_counter() - start) * 1000.0
 
         start = time.perf_counter()
@@ -212,11 +213,12 @@ def evaluate_real_dataset(decoder: str, real_dir: Path | None = None) -> dict:
     device = get_device()
     denoiser = load_denoiser(device)
     classifier = load_classifier(device)
+    crnn = load_crnn(device)
     records = []
 
     for image_path in sorted(real_noisy_dir.glob("*.png")):
         start = time.perf_counter()
-        ocr_result = run_ocr(image_path.read_bytes(), denoiser, classifier, device, decoder=decoder)
+        ocr_result = run_ocr(image_path.read_bytes(), denoiser, classifier, crnn, device, decoder=decoder)
         latency_ms = (time.perf_counter() - start) * 1000.0
         compression = compress_roundtrip(ocr_result["text"])
         records.append(
@@ -304,7 +306,7 @@ def write_markdown_report(simulated: dict, real: dict, path: Path):
 
 def main():
     parser = argparse.ArgumentParser(description="Evaluate the OCR + compression pipeline across the dataset.")
-    parser.add_argument("--decoder", choices=["cnn", "tesseract", "hybrid"], default="hybrid")
+    parser.add_argument("--decoder", choices=["cnn", "tesseract", "hybrid"], default="cnn")
     parser.add_argument("--split", choices=["TR", "VA", "TE"], default=None)
     parser.add_argument("--reference-file", type=Path, default=DEFAULT_REFERENCE_FILE)
     parser.add_argument("--report-dir", type=Path, default=DEFAULT_REPORT_DIR)

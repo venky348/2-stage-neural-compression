@@ -19,3 +19,17 @@ services:
     container_name: compression_service
     ports:
       - "8001:8001"
+
+  web_ui:
+    build:
+      context: .
+      dockerfile: web_ui/Dockerfile
+    container_name: neural_compression_ui
+    ports:
+      - "8080:8080"
+    environment:
+      OCR_URL: http://ocr_service:8000/ocr
+      COMPRESSION_URL: http://compression_service:8001
+    depends_on:
+      - ocr_service
+      - compression_service

@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>{{ title }}</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;700&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="{{ request.url_for('static', path='styles.css') }}" />
+</head>
+<body>
+  <main class="shell">
+    <section class="hero">
+      <div class="hero-copy">
+        <p class="eyebrow">2-Stage Neural Compression Pipeline</p>
+        <h1>Upload a noisy scan. Watch CNN OCR and adaptive Huffman work together.</h1>
+        <p class="lede">
+          This demo UI sits on top of the OCR and compression microservices. It runs the full path:
+          image in, OCR text out, compressed payload generated, and lossless text recovery verified.
+        </p>
+      </div>
+      <div class="hero-card">
+        <p class="card-label">Live Services</p>
+        <dl>
+          <div>
+            <dt>OCR</dt>
+            <dd>{{ ocr_url }}</dd>
+          </div>
+          <div>
+            <dt>Compression</dt>
+            <dd>{{ compression_url }}</dd>
+          </div>
+        </dl>
+      </div>
+    </section>
+
+    <section class="workspace">
+      <form id="pipeline-form" class="upload-panel">
+        <label class="dropzone" for="image-input">
+          <input id="image-input" name="file" type="file" accept=".png,.jpg,.jpeg,.bmp,.tif,.tiff" />
+          <span class="dropzone-title">Drop a scanned document image here</span>
+          <span class="dropzone-subtitle">or click to choose a file from the dataset</span>
+        </label>
+        <button id="run-button" type="submit">Run Pipeline</button>
+        <p id="status-text" class="status idle">Waiting for an image.</p>
+      </form>
+
+      <section class="results-panel">
+        <div class="metrics-grid">
+          <article class="metric">
+            <span class="metric-label">OCR Backend</span>
+            <strong id="backend-used">-</strong>
+          </article>
+          <article class="metric">
+            <span class="metric-label">Compression Ratio</span>
+            <strong id="compression-ratio">-</strong>
+          </article>
+          <article class="metric">
+            <span class="metric-label">Encoding Efficiency</span>
+            <strong id="encoding-efficiency">-</strong>
+          </article>
+          <article class="metric">
+            <span class="metric-label">Lossless Recovery</span>
+            <strong id="lossless-status">-</strong>
+          </article>
+        </div>
+
+        <div class="panes">
+          <article class="pane">
+            <div class="pane-header">
+              <h2>OCR Text</h2>
+              <span id="line-summary">No run yet</span>
+            </div>
+            <pre id="ocr-text">Upload an image to see the extracted text.</pre>
+          </article>
+
+          <article class="pane">
+            <div class="pane-header">
+              <h2>Recovered Text</h2>
+              <span id="bit-summary">No payload yet</span>
+            </div>
+            <pre id="recovered-text">The decompressed output will appear here.</pre>
+          </article>
+        </div>
+      </section>
+    </section>
+  </main>
+
+  <script src="{{ request.url_for('static', path='app.js') }}"></script>
+</body>
+</html>

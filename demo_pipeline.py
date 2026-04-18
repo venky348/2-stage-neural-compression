@@ -11,7 +11,7 @@ def main():
     parser.add_argument("image", type=Path, help="Path to the noisy document image.")
     parser.add_argument("--ocr-url", default="http://127.0.0.1:8000/ocr")
     parser.add_argument("--compression-url", default="http://127.0.0.1:8001")
-    parser.add_argument("--decoder", choices=["cnn", "tesseract", "hybrid"], default="hybrid")
+    parser.add_argument("--decoder", choices=["cnn"], default="cnn")
     args = parser.parse_args()
 
     with args.image.open("rb") as handle:

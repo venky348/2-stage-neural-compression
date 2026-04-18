@@ -11,15 +11,18 @@ import torch
 
 from ocr_service.cnn_model import CharacterClassifierCNN, DocumentDenoiserCNN
 from ocr_service.dataset import DEFAULT_CHARSET
+from ocr_service.model import CRNN
 from ocr_service.preprocess import (
     binarize_document,
     decode_image,
+    find_line_boxes,
     normalize,
     normalize_document_background,
     postprocess_denoised_image,
     prepare_denoiser_input,
 )
 from ocr_service.segmentation import estimate_spaces, segment_document
+from ocr_service.sequence_utils import SEQUENCE_INPUT_WIDTH, build_vocabulary, greedy_ctc_decode, prepare_line_image
 
 try:
     import pytesseract
@@ -30,6 +33,7 @@ except ImportError:  # pragma: no cover
 DEFAULT_MODEL_DIR = Path("models")
 DEFAULT_DENOISER_PATH = DEFAULT_MODEL_DIR / "ocr_cnn.pth"
 DEFAULT_CLASSIFIER_PATH = DEFAULT_MODEL_DIR / "character_classifier.pth"
+DEFAULT_CRNN_PATH = DEFAULT_MODEL_DIR / "ocr_crnn.pth"
 
 
 def get_device() -> torch.device:
@@ -56,6 +60,18 @@ def load_classifier(
     if not model_path.exists():
         return None
     model = CharacterClassifierCNN(num_classes=len(charset)).to(device)
+    state_dict = torch.load(model_path, map_location=device)
+    model.load_state_dict(state_dict)
+    model.eval()
+    return model
+
+
+def load_crnn(device: torch.device, model_path: os.PathLike[str] | str = DEFAULT_CRNN_PATH) -> CRNN | None:
+    model_path = Path(model_path)
+    if not model_path.exists():
+        return None
+    char_to_index, _ = build_vocabulary()
+    model = CRNN(num_classes=len(char_to_index) + 1).to(device)
     state_dict = torch.load(model_path, map_location=device)
     model.load_state_dict(state_dict)
     model.eval()
@@ -128,6 +144,43 @@ def score_ocr_text(text: str) -> float:
     return (len(words) * 1.5) + (alpha_ratio * 20.0) + average_word_length + newline_bonus - (punctuation_penalty * 2.0)
 
 
+def is_usable_line(text: str) -> bool:
+    stripped = text.strip()
+    if len(stripped) < 4:
+        return False
+    alpha_count = sum(char.isalpha() for char in stripped)
+    alnum_count = sum(char.isalnum() for char in stripped)
+    alpha_ratio = alpha_count / max(1, len(stripped))
+    alnum_ratio = alnum_count / max(1, len(stripped))
+    repeated_symbol_ratio = sum(not char.isalnum() and not char.isspace() for char in stripped) / max(1, len(stripped))
+    return alpha_ratio >= 0.35 and alnum_ratio >= 0.45 and repeated_symbol_ratio <= 0.35
+
+
+def recognize_lines_crnn(image: np.ndarray, model: CRNN | None, device: torch.device) -> tuple[str, int, int]:
+    if model is None:
+        return "", 0, 0
+
+    _, index_to_char = build_vocabulary()
+    normalized_image = normalize_document_background(image)
+    binary = binarize_document(normalized_image)
+    line_boxes = find_line_boxes(binary)
+    outputs: list[str] = []
+    total_chars = 0
+
+    for x, y, w, h in line_boxes:
+        crop = normalized_image[y : y + h, x : x + w]
+        prepared = prepare_line_image(crop, target_width=SEQUENCE_INPUT_WIDTH)
+        tensor = torch.tensor(prepared, dtype=torch.float32, device=device).unsqueeze(0).unsqueeze(0)
+        with torch.no_grad():
+            logits = model(tensor)
+        decoded = greedy_ctc_decode(logits, index_to_char)
+        if decoded and is_usable_line(decoded):
+            outputs.append(decoded)
+            total_chars += len(decoded)
+
+    return "\n".join(outputs).strip(), len(line_boxes), total_chars
+
+
 def build_tesseract_image(original: np.ndarray, denoised: np.ndarray) -> np.ndarray:
     baseline = cv2.medianBlur(original, 3)
     normalized_original = normalize_document_background(baseline)
@@ -143,28 +196,33 @@ def run_ocr(
     image_bytes: bytes,
     denoiser: DocumentDenoiserCNN | None,
     classifier: CharacterClassifierCNN | None,
+    crnn: CRNN | None,
     device: torch.device,
-    decoder: Literal["cnn", "tesseract", "hybrid"] = "hybrid",
+    decoder: Literal["cnn", "tesseract", "hybrid"] = "cnn",
 ) -> dict:
     original = decode_image(image_bytes)
     denoised = denoise_document(original, denoiser, device)
     binary = binarize_document(denoised)
     segmented_lines = segment_document(binary)
-    cnn_text, line_count, char_count = classify_characters(binary, classifier, device)
-    tesseract_ready = build_tesseract_image(original, denoised)
-    tesseract_text = tesseract_ocr(tesseract_ready)
+    cnn_text, line_count, char_count = recognize_lines_crnn(original, crnn, device)
     line_count = line_count or len(segmented_lines)
-    cnn_score = score_ocr_text(cnn_text)
-    tesseract_score = score_ocr_text(tesseract_text)
-    cnn_is_usable = bool(cnn_text and char_count >= 24 and cnn_score >= tesseract_score)
+    tesseract_text = ""
+    cnn_is_usable = bool(cnn_text and char_count >= 24)
 
     if decoder == "cnn":
-        final_text = cnn_text or tesseract_text
+        final_text = cnn_text or ""
         backend = "cnn"
     elif decoder == "tesseract":
+        tesseract_ready = build_tesseract_image(original, denoised)
+        tesseract_text = tesseract_ocr(tesseract_ready)
         final_text = tesseract_text or cnn_text
         backend = "tesseract"
     else:
+        tesseract_ready = build_tesseract_image(original, denoised)
+        tesseract_text = tesseract_ocr(tesseract_ready)
+        cnn_score = score_ocr_text(cnn_text)
+        tesseract_score = score_ocr_text(tesseract_text)
+        cnn_is_usable = bool(cnn_text and char_count >= 24 and cnn_score >= tesseract_score)
         final_text = cnn_text if cnn_is_usable else (tesseract_text or cnn_text)
         backend = "hybrid-cnn-primary" if cnn_is_usable else "hybrid-fallback-tesseract"
 
