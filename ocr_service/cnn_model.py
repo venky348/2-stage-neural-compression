@@ -12,13 +12,18 @@ class OCRCNN(nn.Module):
 
         self.pool = nn.MaxPool2d(2, 2)
 
-        self.fc1 = nn.Linear(128 * 16 * 32, 256)
-        self.fc2 = nn.Linear(256, 128 * 32)  # reconstruction output
+        # 🔥 FIX: use adaptive pooling instead of hardcoding
+        self.adaptive_pool = nn.AdaptiveAvgPool2d((8, 16))
+
+        self.fc1 = nn.Linear(128 * 8 * 16, 256)
+        self.fc2 = nn.Linear(256, 128 * 32)
 
     def forward(self, x):
-        x = self.pool(F.relu(self.conv1(x)))  # 64x16x64
-        x = self.pool(F.relu(self.conv2(x)))  # 128x8x32
-        x = self.pool(F.relu(self.conv3(x)))  # 128x4x16
+        x = self.pool(F.relu(self.conv1(x)))
+        x = self.pool(F.relu(self.conv2(x)))
+        x = self.pool(F.relu(self.conv3(x)))
+
+        x = self.adaptive_pool(x)  # 🔥 fixes size issue
 
         x = x.view(x.size(0), -1)
 
