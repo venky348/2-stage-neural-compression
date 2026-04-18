@@ -11,7 +11,12 @@ import torch
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 from torch.utils.data import Dataset
 
-from ocr_service.preprocess import CHAR_INPUT_SIZE
+from ocr_service.preprocess import CHAR_INPUT_SIZE, binarize_document, normalize_document_background, pad_character
+
+try:
+    import pytesseract
+except ImportError:  # pragma: no cover
+    pytesseract = None
 
 
 DEFAULT_CHARSET = string.ascii_letters + string.digits + " .,;:!?'-()\"/"
@@ -122,3 +127,81 @@ class SyntheticCharacterDataset(Dataset):
             coords = np.random.randint(0, image.shape[0], pepper), np.random.randint(0, image.shape[1], pepper)
             noisy[coords] = 0
         return noisy
+
+
+class CleanDocumentCharacterDataset(Dataset):
+    """Character crops extracted from clean corpus pages using Tesseract boxes."""
+
+    def __init__(
+        self,
+        clean_dir: str,
+        charset: str = DEFAULT_CHARSET,
+        add_noise: bool = True,
+        seed: int = 7,
+    ):
+        self.clean_dir = Path(clean_dir)
+        self.charset = charset
+        self.add_noise = add_noise
+        self.rng = random.Random(seed)
+        self.samples: list[tuple[np.ndarray, int]] = []
+        self.char_to_index = {char: idx for idx, char in enumerate(charset)}
+
+        if pytesseract is None:
+            raise RuntimeError("pytesseract is required to build the clean document character dataset.")
+
+        for image_path in sorted(self.clean_dir.glob("*.png")):
+            self.samples.extend(self._extract_samples(image_path))
+
+    def __len__(self) -> int:
+        return len(self.samples)
+
+    def __getitem__(self, idx: int):
+        image, label = self.samples[idx]
+        augmented = self._augment(image) if self.add_noise else image
+        tensor = torch.tensor(augmented / 255.0, dtype=torch.float32).unsqueeze(0)
+        return tensor, label
+
+    def _extract_samples(self, image_path: Path) -> list[tuple[np.ndarray, int]]:
+        grayscale = cv2.imread(str(image_path), cv2.IMREAD_GRAYSCALE)
+        normalized = normalize_document_background(grayscale)
+        binary = binarize_document(normalized)
+        h, _ = binary.shape
+        boxes = pytesseract.image_to_boxes(normalized, config="--psm 6")
+        samples: list[tuple[np.ndarray, int]] = []
+
+        for line in boxes.splitlines():
+            parts = line.split()
+            if len(parts) < 5:
+                continue
+            char = parts[0]
+            if char not in self.char_to_index:
+                continue
+            x1, y1, x2, y2 = map(int, parts[1:5])
+            top = max(0, h - y2 - 1)
+            bottom = min(h, h - y1 + 1)
+            left = max(0, x1 - 1)
+            right = min(binary.shape[1], x2 + 1)
+            patch = binary[top:bottom, left:right]
+            if patch.size == 0 or patch.shape[0] < 4 or patch.shape[1] < 2:
+                continue
+            samples.append((pad_character(patch), self.char_to_index[char]))
+
+        return samples
+
+    def _augment(self, image: np.ndarray) -> np.ndarray:
+        augmented = image.copy()
+        if self.rng.random() < 0.8:
+            gaussian = np.random.normal(0, self.rng.uniform(2.0, 10.0), augmented.shape)
+            augmented = np.clip(augmented + gaussian, 0, 255).astype(np.uint8)
+        if self.rng.random() < 0.4:
+            amount = self.rng.uniform(0.001, 0.01)
+            total_pixels = augmented.shape[0] * augmented.shape[1]
+            salt = int(total_pixels * amount * 0.5)
+            pepper = int(total_pixels * amount * 0.5)
+            if salt:
+                coords = np.random.randint(0, augmented.shape[0], salt), np.random.randint(0, augmented.shape[1], salt)
+                augmented[coords] = 255
+            if pepper:
+                coords = np.random.randint(0, augmented.shape[0], pepper), np.random.randint(0, augmented.shape[1], pepper)
+                augmented[coords] = 0
+        return augmented

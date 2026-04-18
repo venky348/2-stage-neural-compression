@@ -6,6 +6,7 @@ from typing import Literal
 
 import cv2
 import numpy as np
+import re
 import torch
 
 from ocr_service.cnn_model import CharacterClassifierCNN, DocumentDenoiserCNN
@@ -113,6 +114,20 @@ def tesseract_ocr(image: np.ndarray) -> str:
     return pytesseract.image_to_string(image, config=config).strip()
 
 
+def score_ocr_text(text: str) -> float:
+    stripped = text.strip()
+    if not stripped:
+        return 0.0
+
+    words = re.findall(r"[A-Za-z]{2,}", stripped)
+    punctuation_penalty = len(re.findall(r"[@#%^*_=+<>~`{}\\|]", stripped))
+    newline_bonus = stripped.count("\n") * 0.5
+    alpha_ratio = sum(char.isalpha() or char.isspace() for char in stripped) / max(1, len(stripped))
+    average_word_length = (sum(len(word) for word in words) / len(words)) if words else 0.0
+
+    return (len(words) * 1.5) + (alpha_ratio * 20.0) + average_word_length + newline_bonus - (punctuation_penalty * 2.0)
+
+
 def build_tesseract_image(original: np.ndarray, denoised: np.ndarray) -> np.ndarray:
     baseline = cv2.medianBlur(original, 3)
     normalized_original = normalize_document_background(baseline)
@@ -139,6 +154,9 @@ def run_ocr(
     tesseract_ready = build_tesseract_image(original, denoised)
     tesseract_text = tesseract_ocr(tesseract_ready)
     line_count = line_count or len(segmented_lines)
+    cnn_score = score_ocr_text(cnn_text)
+    tesseract_score = score_ocr_text(tesseract_text)
+    cnn_is_usable = bool(cnn_text and char_count >= 24 and cnn_score >= tesseract_score)
 
     if decoder == "cnn":
         final_text = cnn_text or tesseract_text
@@ -147,8 +165,8 @@ def run_ocr(
         final_text = tesseract_text or cnn_text
         backend = "tesseract"
     else:
-        final_text = tesseract_text or cnn_text
-        backend = "hybrid"
+        final_text = cnn_text if cnn_is_usable else (tesseract_text or cnn_text)
+        backend = "hybrid-cnn-primary" if cnn_is_usable else "hybrid-fallback-tesseract"
 
     return {
         "text": final_text.strip() or "NO_TEXT_DETECTED",

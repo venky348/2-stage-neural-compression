@@ -92,6 +92,7 @@ def main():
     print(f"wrote {args.json_output}")
     print(f"wrote {args.md_output}")
     print(f"entries={len(entries)}")
+    print("Set each entry's status to 'verified' before using it for judge-facing eligibility claims.")
 
 
 if __name__ == "__main__":

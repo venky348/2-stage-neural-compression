@@ -9,7 +9,12 @@ import torch.optim as optim
 from torch.utils.data import DataLoader, random_split
 
 from ocr_service.cnn_model import CharacterClassifierCNN, DocumentDenoiserCNN
-from ocr_service.dataset import DEFAULT_CHARSET, DocumentDenoisingDataset, SyntheticCharacterDataset
+from ocr_service.dataset import (
+    DEFAULT_CHARSET,
+    CleanDocumentCharacterDataset,
+    DocumentDenoisingDataset,
+    SyntheticCharacterDataset,
+)
 
 
 NOISY_DIR = "data/Hackathon Case 2 Data/SimulatedNoisyOffice/simulated_noisy_images_grayscale"
@@ -83,6 +88,49 @@ def train_classifier(epochs: int, batch_size: int, learning_rate: float, samples
     print(f"saved {MODEL_DIR / 'character_classifier.pth'} best_val_acc={best_accuracy:.4f}")
 
 
+def fine_tune_classifier_on_clean_documents(epochs: int, batch_size: int, learning_rate: float):
+    dataset = CleanDocumentCharacterDataset(CLEAN_DIR)
+    train_size = int(len(dataset) * 0.9)
+    val_size = len(dataset) - train_size
+    train_dataset, val_dataset = random_split(dataset, [train_size, val_size])
+    train_loader = DataLoader(train_dataset, batch_size=batch_size, shuffle=True)
+    val_loader = DataLoader(val_dataset, batch_size=batch_size)
+    device = get_device()
+    model = CharacterClassifierCNN(num_classes=len(DEFAULT_CHARSET)).to(device)
+    checkpoint = MODEL_DIR / "character_classifier.pth"
+    if checkpoint.exists():
+        model.load_state_dict(torch.load(checkpoint, map_location=device))
+        print(f"[classifier-document] loaded existing weights from {checkpoint}")
+
+    optimizer = optim.Adam(model.parameters(), lr=learning_rate)
+    criterion = nn.CrossEntropyLoss()
+    best_accuracy = 0.0
+
+    for epoch in range(epochs):
+        model.train()
+        total_loss = 0.0
+        for images, labels in train_loader:
+            images = images.to(device)
+            labels = labels.to(device)
+            optimizer.zero_grad()
+            logits = model(images)
+            loss = criterion(logits, labels)
+            loss.backward()
+            optimizer.step()
+            total_loss += float(loss.item())
+
+        accuracy = evaluate_classifier(model, val_loader, device)
+        best_accuracy = max(best_accuracy, accuracy)
+        print(
+            f"[classifier-document] epoch={epoch + 1}/{epochs} "
+            f"loss={total_loss / max(1, len(train_loader)):.4f} val_acc={accuracy:.4f}"
+        )
+
+    MODEL_DIR.mkdir(exist_ok=True)
+    torch.save(model.state_dict(), checkpoint)
+    print(f"saved {checkpoint} best_val_acc={best_accuracy:.4f}")
+
+
 def evaluate_classifier(model: CharacterClassifierCNN, loader: DataLoader, device: torch.device) -> float:
     model.eval()
     correct = 0
@@ -99,7 +147,7 @@ def evaluate_classifier(model: CharacterClassifierCNN, loader: DataLoader, devic
 
 def main():
     parser = argparse.ArgumentParser(description="Train OCR models for the two-stage pipeline.")
-    parser.add_argument("--mode", choices=["denoiser", "classifier", "all"], default="all")
+    parser.add_argument("--mode", choices=["denoiser", "classifier", "classifier-document", "all"], default="all")
     parser.add_argument("--epochs", type=int, default=6)
     parser.add_argument("--batch-size", type=int, default=32)
     parser.add_argument("--lr", type=float, default=1e-3)
@@ -110,6 +158,8 @@ def main():
         train_denoiser(args.epochs, min(args.batch_size, 8), args.lr)
     if args.mode in {"classifier", "all"}:
         train_classifier(args.epochs, args.batch_size, args.lr, args.samples_per_class)
+    if args.mode in {"classifier-document", "all"}:
+        fine_tune_classifier_on_clean_documents(args.epochs, args.batch_size, args.lr * 0.5)
 
 
 if __name__ == "__main__":

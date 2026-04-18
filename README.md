@@ -35,7 +35,7 @@ Supported decoder modes on `/ocr`:
 
 - `cnn`: segmentation + character classifier only
 - `tesseract`: Tesseract only on the CNN-cleaned image
-- `hybrid`: returns the Tesseract result first and falls back to the CNN result if needed
+- `hybrid`: CNN-first mode that uses the segmented character pipeline and only falls back to Tesseract when the CNN output is too sparse to trust
 
 ### Stage 2: compression microservice
 
@@ -89,6 +89,12 @@ Train only the character classifier:
 
 ```bash
 python -m ocr_service.train --mode classifier --epochs 6 --batch-size 32 --samples-per-class 120
+```
+
+Fine-tune the classifier on character crops extracted from the clean corpus pages:
+
+```bash
+python -m ocr_service.train --mode classifier-document --epochs 3 --batch-size 64
 ```
 
 Artifacts are saved to `models/`:
@@ -181,6 +187,12 @@ python evaluate_pipeline.py --decoder hybrid
 python evaluate_pipeline.py --decoder hybrid --split VA
 ```
 
+If `RealNoisyOffice` is stored in a different location, point the evaluator at it explicitly:
+
+```bash
+python evaluate_pipeline.py --decoder hybrid --real-dir "path/to/RealNoisyOffice/real_noisy_images_grayscale"
+```
+
 Generated outputs go to `reports/`:
 
 - `evaluation_report.md`
@@ -202,7 +214,8 @@ Important caveat:
 
 - If you use `reference_text_bootstrap.json` generated from Tesseract on the clean images, the metrics are approximate.
 - For a judge-facing claim that Stage 1 clears the 95% threshold, replace the bootstrap file with manually corrected transcripts and rerun the evaluation.
-- The easiest workflow is to edit `reports/manual_reference_template.json`, then pass it to the evaluator with `--reference-file`.
+- The easiest workflow is to edit a split-specific file such as `reports/manual_reference_template_va.json`, set reviewed entries to `"status": "verified"`, then pass that file to the evaluator with `--reference-file`.
+- The evaluator now prints `reference_status_counts`; only a fully `verified` reference file can produce `validation_scoring_status=eligible`.
 
 ## Noise profile support
 

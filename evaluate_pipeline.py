@@ -18,7 +18,7 @@ from shared.metrics import character_accuracy, character_error_rate, normalize_o
 
 SIMULATED_NOISY_DIR = Path("data/Hackathon Case 2 Data/SimulatedNoisyOffice/simulated_noisy_images_grayscale")
 SIMULATED_CLEAN_DIR = Path("data/Hackathon Case 2 Data/SimulatedNoisyOffice/clean_images_grayscale")
-REAL_NOISY_DIR = Path("data/Hackathon Case 2 Data/RealNoisyOffice/real_noisy_images_grayscale")
+DEFAULT_REAL_NOISY_DIR = Path("data/Hackathon Case 2 Data/RealNoisyOffice/real_noisy_images_grayscale")
 DEFAULT_REFERENCE_FILE = Path("reports/reference_text_bootstrap.json")
 DEFAULT_REPORT_DIR = Path("reports")
 
@@ -33,11 +33,49 @@ def clean_name_for(noisy_path: Path) -> str:
     return f"{info['prefix']}_Clean_{info['split']}.png"
 
 
-def load_references(reference_file: Path | None) -> tuple[dict[str, str], str]:
+def load_references(reference_file: Path | None) -> tuple[dict[str, dict], str]:
     if reference_file and reference_file.exists():
         data = json.loads(reference_file.read_text(encoding="utf-8"))
-        return {name: normalize_ocr_text(value["text"] if isinstance(value, dict) else value) for name, value in data.items()}, "reference-file"
+        references: dict[str, dict] = {}
+        verified_only = True
+        for name, value in data.items():
+            if isinstance(value, dict):
+                text = normalize_ocr_text(value.get("text", ""))
+                status = value.get("status", "unverified")
+                source = value.get("source", "reference-file")
+            else:
+                text = normalize_ocr_text(str(value))
+                status = "unverified"
+                source = "reference-file"
+            verified_only = verified_only and status == "verified"
+            references[name] = {"text": text, "status": status, "source": source}
+        return references, "verified-reference-file" if verified_only else "reference-file"
     return {}, "clean-image-tesseract"
+
+
+def summarize_reference_status(reference_map: dict[str, dict]) -> dict[str, int]:
+    counts: dict[str, int] = defaultdict(int)
+    for value in reference_map.values():
+        counts[value.get("status", "unknown")] += 1
+    return dict(counts)
+
+
+def find_real_noisy_dir(explicit_path: Path | None = None) -> Path | None:
+    candidates: list[Path] = []
+    if explicit_path is not None:
+        candidates.append(explicit_path)
+    candidates.append(DEFAULT_REAL_NOISY_DIR)
+    candidates.extend(sorted(Path("data").glob("**/real_noisy_images_grayscale")))
+
+    seen = set()
+    for candidate in candidates:
+        resolved = candidate.resolve(strict=False)
+        if resolved in seen:
+            continue
+        seen.add(resolved)
+        if candidate.exists():
+            return candidate
+    return None
 
 
 def extract_reference_from_clean(clean_image_path: Path) -> str:
@@ -81,7 +119,13 @@ def evaluate_simulated_dataset(
 
         clean_name = clean_name_for(noisy_path)
         clean_path = SIMULATED_CLEAN_DIR / clean_name
-        reference_text = reference_map.get(clean_name) or extract_reference_from_clean(clean_path)
+        reference_entry = reference_map.get(clean_name)
+        if reference_entry is None:
+            reference_text = extract_reference_from_clean(clean_path)
+            reference_status = "bootstrap-fallback"
+        else:
+            reference_text = reference_entry["text"]
+            reference_status = reference_entry["status"]
 
         start = time.perf_counter()
         ocr_result = run_ocr(noisy_path.read_bytes(), denoiser, classifier, device, decoder=decoder)
@@ -97,6 +141,7 @@ def evaluate_simulated_dataset(
             "split": info["split"],
             "noise": info["noise"],
             "reference_text": reference_text,
+            "reference_status": reference_status,
             "ocr_text": normalize_ocr_text(ocr_result["text"]),
             "backend_used": ocr_result["backend_used"],
             "cer": character_error_rate(reference_text, ocr_result["text"]),
@@ -145,7 +190,7 @@ def evaluate_simulated_dataset(
 
     validation_summary = next((summary for summary in split_summaries if summary["split"] == "VA"), None)
     eligibility = "unverifiable-with-pseudo-ground-truth"
-    if reference_mode == "reference-file" and validation_summary is not None:
+    if reference_mode == "verified-reference-file" and validation_summary is not None:
         eligibility = "eligible" if validation_summary["mean_character_accuracy"] >= 0.95 and validation_summary["lossless_rate"] == 1.0 else "not-yet-eligible"
 
     return {
@@ -155,19 +200,21 @@ def evaluate_simulated_dataset(
         "summary_by_split": split_summaries,
         "summary_by_split_and_noise": summaries,
         "validation_scoring_status": eligibility,
+        "reference_status_counts": summarize_reference_status(reference_map),
     }
 
 
-def evaluate_real_dataset(decoder: str) -> dict:
-    if not REAL_NOISY_DIR.exists():
-        return {"available": False, "records": []}
+def evaluate_real_dataset(decoder: str, real_dir: Path | None = None) -> dict:
+    real_noisy_dir = find_real_noisy_dir(real_dir)
+    if real_noisy_dir is None:
+        return {"available": False, "records": [], "path": None}
 
     device = get_device()
     denoiser = load_denoiser(device)
     classifier = load_classifier(device)
     records = []
 
-    for image_path in sorted(REAL_NOISY_DIR.glob("*.png")):
+    for image_path in sorted(real_noisy_dir.glob("*.png")):
         start = time.perf_counter()
         ocr_result = run_ocr(image_path.read_bytes(), denoiser, classifier, device, decoder=decoder)
         latency_ms = (time.perf_counter() - start) * 1000.0
@@ -183,7 +230,7 @@ def evaluate_real_dataset(decoder: str) -> dict:
             }
         )
 
-    return {"available": True, "records": records}
+    return {"available": True, "records": records, "path": str(real_noisy_dir)}
 
 
 def mean(values):
@@ -240,12 +287,15 @@ def write_markdown_report(simulated: dict, real: dict, path: Path):
         )
 
     lines.extend(["", "## Notes", ""])
-    lines.append("- `reference-file` means metrics are computed against a saved transcript file.")
+    lines.append("- `verified-reference-file` means every transcript entry is marked `verified`; only this mode can produce an `eligible` validation status.")
+    lines.append("- `reference-file` means a transcript file was provided, but one or more entries are still unverified.")
     lines.append("- `clean-image-tesseract` means metrics are approximate because clean-page OCR is being used as pseudo ground truth.")
     lines.append("- `lossless_rate` should be 1.0 for a valid Stage 2 submission.")
+    if simulated.get("reference_status_counts"):
+        lines.append(f"- Reference status counts: `{simulated['reference_status_counts']}`")
 
     if real["available"]:
-        lines.extend(["", "## Real Dataset", "", f"- Evaluated {len(real['records'])} unlabeled real images for demo-only OCR output."])
+        lines.extend(["", "## Real Dataset", "", f"- Evaluated {len(real['records'])} unlabeled real images for demo-only OCR output from `{real['path']}`."])
     else:
         lines.extend(["", "## Real Dataset", "", "- RealNoisyOffice images were not present locally, so this section was skipped."])
 
@@ -258,10 +308,11 @@ def main():
     parser.add_argument("--split", choices=["TR", "VA", "TE"], default=None)
     parser.add_argument("--reference-file", type=Path, default=DEFAULT_REFERENCE_FILE)
     parser.add_argument("--report-dir", type=Path, default=DEFAULT_REPORT_DIR)
+    parser.add_argument("--real-dir", type=Path, default=None)
     args = parser.parse_args()
 
     simulated = evaluate_simulated_dataset(args.decoder, args.split, args.reference_file)
-    real = evaluate_real_dataset(args.decoder)
+    real = evaluate_real_dataset(args.decoder, args.real_dir)
 
     args.report_dir.mkdir(parents=True, exist_ok=True)
     (args.report_dir / "simulated_evaluation.json").write_text(json.dumps(simulated, indent=2), encoding="utf-8")
@@ -273,6 +324,8 @@ def main():
     write_markdown_report(simulated, real, args.report_dir / "evaluation_report.md")
 
     print(f"wrote {(args.report_dir / 'evaluation_report.md')}")
+    if simulated["reference_status_counts"]:
+        print(f"reference_status_counts={simulated['reference_status_counts']}")
     for summary in simulated["summary_by_split"]:
         print(
             f"{summary['split']}: count={summary['count']} cer={summary['mean_cer']:.4f} "
@@ -280,6 +333,8 @@ def main():
             f"lossless_rate={summary['lossless_rate']:.4f}"
         )
     print(f"validation_scoring_status={simulated['validation_scoring_status']}")
+    if real["available"]:
+        print(f"real_dataset_path={real['path']}")
 
 
 if __name__ == "__main__":
